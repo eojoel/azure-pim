@@ -1,0 +1,89 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "azure-pim",
+  "title": "Azure PIM",
+  "description": "List and approve Azure Privileged Identity Management (PIM) role activation requests.",
+  "icon": "icon.png",
+  "author": "joehoel",
+  "license": "MIT",
+  "commands": [
+    {
+      "name": "menubar",
+      "title": "Azure PIM Menu Bar",
+      "subtitle": "Azure PIM",
+      "description": "Menu bar item to activate your eligible roles and approve others' pending PIM requests in one click.",
+      "mode": "menu-bar",
+      "interval": "10m"
+    },
+    {
+      "name": "approve-requests",
+      "title": "Approve PIM Requests",
+      "subtitle": "Azure PIM",
+      "description": "List pending Azure resource role activation requests awaiting your approval and approve or deny them.",
+      "mode": "view"
+    },
+    {
+      "name": "activate-role",
+      "title": "Activate PIM Role",
+      "subtitle": "Azure PIM",
+      "description": "List the Azure resource roles you are eligible for and self-activate one.",
+      "mode": "view"
+    }
+  ],
+  "preferences": [
+    {
+      "name": "azPath",
+      "title": "Azure CLI Path",
+      "description": "Absolute path to the `az` binary. Leave blank to auto-detect (Homebrew, mise, or your login shell).",
+      "type": "textfield",
+      "required": false,
+      "default": ""
+    },
+    {
+      "name": "justification",
+      "title": "Default Justification",
+      "description": "Justification recorded on Azure when you activate, approve, or deny a request.",
+      "type": "textfield",
+      "required": false,
+      "default": "Reviewed via Raycast"
+    },
+    {
+      "name": "activationDuration",
+      "title": "Activation Duration",
+      "description": "ISO 8601 duration used when self-activating a role (e.g. PT8H = 8 hours).",
+      "type": "textfield",
+      "required": false,
+      "default": "PT8H"
+    },
+    {
+      "name": "scope",
+      "title": "Scope Filter",
+      "description": "Optional. If set, only requests whose scope contains this text are shown (e.g. a subscription name).",
+      "type": "textfield",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.104.21",
+    "@raycast/utils": "^2.2.7"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^1.0.11",
+    "@types/node": "20.8.10",
+    "@types/react": "19.0.10",
+    "eslint": "^8.57.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.4.5"
+  },
+  "overrides": {
+    "@types/react": "19.0.10"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray dev",
+    "lint": "ray lint",
+    "fix-lint": "ray lint --fix",
+    "publish": "npx @raycast/api@latest publish"
+  }
+}
