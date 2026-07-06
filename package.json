@@ -66,7 +66,8 @@
   ],
   "dependencies": {
     "@raycast/api": "^1.104.21",
-    "@raycast/utils": "^2.2.7"
+    "@raycast/utils": "^2.2.7",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@raycast/eslint-config": "^1.0.11",

@@ -1,13 +1,25 @@
 import { Action, ActionPanel, Color, Icon, List } from "@raycast/api";
-import { useCachedPromise } from "@raycast/utils";
-import { activateRole, EligibleRole, listEligibleRoles, prefs } from "./pim";
+import { useExec } from "@raycast/utils";
+import {
+  activateRole,
+  azPath,
+  ELIGIBLE_URL,
+  friendlyAzError,
+  parseEligibleRoles,
+  prefs,
+  restGetArgs,
+} from "./pim";
+import type { EligibleRole } from "./pim";
 import { runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error } = useCachedPromise(
-    listEligibleRoles,
-    [],
-    { keepPreviousData: true },
+  const { data, isLoading, revalidate, error } = useExec(
+    azPath(),
+    restGetArgs(ELIGIBLE_URL),
+    {
+      parseOutput: ({ stdout }) => parseEligibleRoles(String(stdout ?? "")),
+      keepPreviousData: true,
+    },
   );
   const { justification, activationDuration } = prefs();
 
@@ -32,7 +44,7 @@ export default function Command() {
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't load eligible roles"
-          description={error.message}
+          description={friendlyAzError(error)}
         />
       ) : (
         <List.EmptyView

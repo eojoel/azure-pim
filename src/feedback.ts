@@ -1,12 +1,31 @@
 import { showHUD, showToast, Toast } from "@raycast/api";
 
+/**
+ * Extract a display message from an unknown thrown value.
+ *
+ * @param e - The thrown value.
+ * @returns The error message, or its string form.
+ */
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Run an async mutation behind an animated → success/failure toast. Returns true on success. */
+/** Titles for the three states of a toast-wrapped mutation. */
+export type ToastLabels = {
+  readonly pending: string;
+  readonly success: string;
+  readonly failure: string;
+};
+
+/**
+ * Run an async mutation behind a single animated → success/failure toast.
+ *
+ * @param labels - Titles for the pending, success, and failure states.
+ * @param fn - The mutation to run.
+ * @returns `true` if the mutation succeeded, `false` otherwise.
+ */
 export async function runWithToast(
-  labels: { pending: string; success: string; failure: string },
+  labels: ToastLabels,
   fn: () => Promise<void>,
 ): Promise<boolean> {
   const toast = await showToast({
@@ -27,8 +46,14 @@ export async function runWithToast(
 }
 
 /**
- * Menu-bar feedback: a HUD is the only valid surface (toasts aren't supported) and must be
- * the last call — it closes the menu and tears down the worker, so nothing may run after it.
+ * Menu-bar feedback: run a mutation, then report the outcome via HUD.
+ *
+ * A HUD is the only valid surface (menu-bar commands can't show toasts) and must be the
+ * last call — it closes the menu and tears down the worker, so nothing may run after it.
+ *
+ * @param success - HUD text shown on success (prefixed with ✅).
+ * @param failurePrefix - Prefix for the failure HUD, followed by the error message.
+ * @param fn - The mutation to run.
  */
 export async function runWithHud(
   success: string,

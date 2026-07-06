@@ -7,20 +7,27 @@ import {
   Icon,
   List,
 } from "@raycast/api";
-import { useCachedPromise } from "@raycast/utils";
+import { useExec } from "@raycast/utils";
 import {
+  APPROVER_URL,
+  azPath,
   decideApproval,
-  listPendingApprovals,
+  friendlyAzError,
+  parsePendingApprovals,
   prefs,
-  PendingRequest,
+  restGetArgs,
 } from "./pim";
+import type { PendingRequest } from "./pim";
 import { runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error, mutate } = useCachedPromise(
-    listPendingApprovals,
-    [],
-    { keepPreviousData: true },
+  const { data, isLoading, revalidate, error, mutate } = useExec(
+    azPath(),
+    restGetArgs(APPROVER_URL),
+    {
+      parseOutput: ({ stdout }) => parsePendingApprovals(String(stdout ?? "")),
+      keepPreviousData: true,
+    },
   );
 
   async function decide(item: PendingRequest, result: "Approve" | "Deny") {
@@ -62,7 +69,7 @@ export default function Command() {
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't load requests"
-          description={error.message}
+          description={friendlyAzError(error)}
         />
       ) : (
         <List.EmptyView

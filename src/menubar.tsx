@@ -6,41 +6,43 @@ import {
   MenuBarExtra,
   open,
 } from "@raycast/api";
-import { useCachedPromise } from "@raycast/utils";
+import { useExec } from "@raycast/utils";
 import {
   activateRole,
+  APPROVER_URL,
+  azPath,
   decideApproval,
-  EligibleRole,
-  listEligibleRoles,
-  listPendingApprovals,
-  PendingRequest,
+  ELIGIBLE_URL,
+  friendlyAzError,
+  parseEligibleRoles,
+  parsePendingApprovals,
   prefs,
+  restGetArgs,
 } from "./pim";
+import type { EligibleRole, PendingRequest } from "./pim";
 import { runWithHud } from "./feedback";
 
 const PIM_PORTAL_URL =
   "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade";
 
-async function load(): Promise<{
-  eligible: EligibleRole[];
-  pending: PendingRequest[];
-}> {
-  const [eligible, pending] = await Promise.all([
-    listEligibleRoles(),
-    listPendingApprovals(),
-  ]);
-  return { eligible, pending };
-}
-
 export default function MenuBar() {
-  // useCachedPromise renders last-known data instantly (stale-while-revalidate) and
-  // persists it across the menu bar's frequent runs. onError is a no-op because a
-  // menu-bar command can't show a toast — we surface the failure as an item instead.
-  const { data, isLoading, error } = useCachedPromise(load, [], {
+  // Two single-command loads run in parallel, each cached independently
+  // (stale-while-revalidate). onError is a no-op because a menu-bar command can't show
+  // a toast — we surface a failure as an item instead.
+  const eligibleExec = useExec(azPath(), restGetArgs(ELIGIBLE_URL), {
+    parseOutput: ({ stdout }) => parseEligibleRoles(String(stdout ?? "")),
+    keepPreviousData: true,
     onError: () => {},
   });
-  const eligible = data?.eligible ?? [];
-  const pending = data?.pending ?? [];
+  const pendingExec = useExec(azPath(), restGetArgs(APPROVER_URL), {
+    parseOutput: ({ stdout }) => parsePendingApprovals(String(stdout ?? "")),
+    keepPreviousData: true,
+    onError: () => {},
+  });
+  const eligible = eligibleExec.data ?? [];
+  const pending = pendingExec.data ?? [];
+  const isLoading = eligibleExec.isLoading || pendingExec.isLoading;
+  const error = eligibleExec.error ?? pendingExec.error;
 
   // runWithHud does the async work then shows a HUD as the LAST step; the HUD closes
   // the menu and tears down the worker, so nothing may run after it (no revalidate —
@@ -75,7 +77,7 @@ export default function MenuBar() {
       {error ? (
         <MenuBarExtra.Section title="Error">
           <MenuBarExtra.Item
-            title={error.message}
+            title={friendlyAzError(error)}
             icon={Icon.Warning}
             onAction={() => open(PIM_PORTAL_URL)}
           />
