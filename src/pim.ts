@@ -7,20 +7,15 @@ import { getPreferenceValues } from "@raycast/api";
 
 const pexecFile = promisify(execFile);
 
-interface Prefs {
-  azPath?: string;
-  justification?: string;
-  activationDuration?: string;
-  scope?: string;
-}
-
-export function prefs(): Required<Prefs> {
-  const p = getPreferenceValues<Prefs>();
+// `Preferences` is generated from the manifest into raycast-env.d.ts (all fields
+// required strings with their manifest defaults). We normalize/trim on top.
+export function prefs(): Preferences {
+  const p = getPreferenceValues<Preferences>();
   return {
-    azPath: (p.azPath ?? "").trim(),
-    justification: (p.justification ?? "").trim() || "Reviewed via Raycast",
-    activationDuration: (p.activationDuration ?? "").trim() || "PT8H",
-    scope: (p.scope ?? "").trim(),
+    azPath: p.azPath.trim(),
+    justification: p.justification.trim() || "Reviewed via Raycast",
+    activationDuration: p.activationDuration.trim() || "PT8H",
+    scope: p.scope.trim(),
   };
 }
 

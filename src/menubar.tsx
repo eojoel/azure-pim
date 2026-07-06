@@ -6,7 +6,7 @@ import {
   MenuBarExtra,
   open,
 } from "@raycast/api";
-import { useEffect, useState } from "react";
+import { useCachedPromise } from "@raycast/utils";
 import {
   activateRole,
   decideApproval,
@@ -18,52 +18,33 @@ import {
 } from "./pim";
 import { runWithHud } from "./feedback";
 
-interface State {
+const PIM_PORTAL_URL =
+  "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade";
+
+async function load(): Promise<{
   eligible: EligibleRole[];
   pending: PendingRequest[];
-  error?: string;
-  isLoading: boolean;
+}> {
+  const [eligible, pending] = await Promise.all([
+    listEligibleRoles(),
+    listPendingApprovals(),
+  ]);
+  return { eligible, pending };
 }
 
 export default function MenuBar() {
-  const [state, setState] = useState<State>({
-    eligible: [],
-    pending: [],
-    isLoading: true,
+  // useCachedPromise renders last-known data instantly (stale-while-revalidate) and
+  // persists it across the menu bar's frequent runs. onError is a no-op because a
+  // menu-bar command can't show a toast — we surface the failure as an item instead.
+  const { data, isLoading, error } = useCachedPromise(load, [], {
+    onError: () => {},
   });
+  const eligible = data?.eligible ?? [];
+  const pending = data?.pending ?? [];
 
-  // Manual load fully wrapped in try/catch: a menu-bar command must never let an
-  // error bubble to a toast (unsupported here) or reject out of render.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [eligible, pending] = await Promise.all([
-          listEligibleRoles(),
-          listPendingApprovals(),
-        ]);
-        if (!cancelled) setState({ eligible, pending, isLoading: false });
-      } catch (e) {
-        if (!cancelled) {
-          setState({
-            eligible: [],
-            pending: [],
-            isLoading: false,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const { eligible, pending, error, isLoading } = state;
-
-  // Action handlers: runWithHud does the async work, then shows a HUD as the LAST step.
-  // The HUD closes the menu and tears down the worker, so nothing may run after it
-  // (no revalidate here — the command re-runs on next open / on its interval).
+  // runWithHud does the async work then shows a HUD as the LAST step; the HUD closes
+  // the menu and tears down the worker, so nothing may run after it (no revalidate —
+  // the cache refreshes on the next open / interval).
   async function activate(role: EligibleRole) {
     const { justification, activationDuration } = prefs();
     await runWithHud(
@@ -94,13 +75,9 @@ export default function MenuBar() {
       {error ? (
         <MenuBarExtra.Section title="Error">
           <MenuBarExtra.Item
-            title={error}
+            title={error.message}
             icon={Icon.Warning}
-            onAction={() =>
-              open(
-                "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade",
-              )
-            }
+            onAction={() => open(PIM_PORTAL_URL)}
           />
         </MenuBarExtra.Section>
       ) : null}
@@ -132,28 +109,21 @@ export default function MenuBar() {
           />
         ) : (
           pending.map((item) => (
-            <MenuBarExtra.Submenu
+            // Default action approves; hold ⌥ to reveal the Deny alternate.
+            <MenuBarExtra.Item
               key={item.approvalId}
-              icon={{ source: Icon.Key, tintColor: Color.Yellow }}
+              icon={{ source: Icon.CheckCircle, tintColor: Color.Green }}
               title={`${item.requestor} → ${item.roleName}`}
-            >
-              <MenuBarExtra.Item
-                title="Approve"
-                icon={{ source: Icon.CheckCircle, tintColor: Color.Green }}
-                onAction={() => decide(item, "Approve")}
-              />
-              <MenuBarExtra.Item
-                title="Deny"
-                icon={{ source: Icon.XMarkCircle, tintColor: Color.Red }}
-                onAction={() => decide(item, "Deny")}
-              />
-              {item.scopeName ? (
-                <MenuBarExtra.Item title={`Scope: ${item.scopeName}`} />
-              ) : null}
-              {item.justification ? (
-                <MenuBarExtra.Item title={`Reason: ${item.justification}`} />
-              ) : null}
-            </MenuBarExtra.Submenu>
+              tooltip={`Approve · ${item.scopeName}${item.justification ? ` · ${item.justification}` : ""} (⌥ to Deny)`}
+              onAction={() => decide(item, "Approve")}
+              alternate={
+                <MenuBarExtra.Item
+                  icon={{ source: Icon.XMarkCircle, tintColor: Color.Red }}
+                  title={`Deny · ${item.requestor} → ${item.roleName}`}
+                  onAction={() => decide(item, "Deny")}
+                />
+              }
+            />
           ))
         )}
       </MenuBarExtra.Section>
@@ -182,11 +152,7 @@ export default function MenuBar() {
         <MenuBarExtra.Item
           title="PIM in Entra Portal"
           icon={Icon.Globe}
-          onAction={() =>
-            open(
-              "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade",
-            )
-          }
+          onAction={() => open(PIM_PORTAL_URL)}
         />
       </MenuBarExtra.Section>
     </MenuBarExtra>

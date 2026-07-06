@@ -7,7 +7,7 @@ import {
   Icon,
   List,
 } from "@raycast/api";
-import { usePromise } from "@raycast/utils";
+import { useCachedPromise } from "@raycast/utils";
 import {
   decideApproval,
   listPendingApprovals,
@@ -17,8 +17,11 @@ import {
 import { runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error } =
-    usePromise(listPendingApprovals);
+  const { data, isLoading, revalidate, error, mutate } = useCachedPromise(
+    listPendingApprovals,
+    [],
+    { keepPreviousData: true },
+  );
 
   async function decide(item: PendingRequest, result: "Approve" | "Deny") {
     const confirmed = await confirmAlert({
@@ -35,15 +38,19 @@ export default function Command() {
     });
     if (!confirmed) return;
 
-    const ok = await runWithToast(
+    // Optimistically drop the row; mutate rolls back on error and revalidates after.
+    await runWithToast(
       {
         pending: result === "Approve" ? "Approving…" : "Denying…",
         success: `${result}d ${item.requestor}`,
         failure: `${result} failed`,
       },
-      () => decideApproval(item.approvalId, result, prefs().justification),
+      () =>
+        mutate(decideApproval(item.approvalId, result, prefs().justification), {
+          optimisticUpdate: (current) =>
+            (current ?? []).filter((r) => r.approvalId !== item.approvalId),
+        }),
     );
-    if (ok) revalidate();
   }
 
   return (

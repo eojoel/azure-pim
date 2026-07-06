@@ -1,14 +1,19 @@
 import { Action, ActionPanel, Color, Icon, List } from "@raycast/api";
-import { usePromise } from "@raycast/utils";
+import { useCachedPromise } from "@raycast/utils";
 import { activateRole, EligibleRole, listEligibleRoles, prefs } from "./pim";
 import { runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error } = usePromise(listEligibleRoles);
+  const { data, isLoading, revalidate, error } = useCachedPromise(
+    listEligibleRoles,
+    [],
+    { keepPreviousData: true },
+  );
   const { justification, activationDuration } = prefs();
 
   async function activate(role: EligibleRole) {
-    const ok = await runWithToast(
+    // Activation doesn't change eligibility, so no revalidate afterwards.
+    await runWithToast(
       {
         pending: `Activating ${role.roleName}…`,
         success: `Requested ${role.roleName} on ${role.scopeName} for ${activationDuration}`,
@@ -16,7 +21,6 @@ export default function Command() {
       },
       () => activateRole(role, justification, activationDuration),
     );
-    if (ok) revalidate();
   }
 
   return (
