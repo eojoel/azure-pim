@@ -1,6 +1,8 @@
 {
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "azure-pim",
+  "owner": "evangelische-omroep",
+  "access": "private",
   "title": "Azure PIM",
   "description": "List and approve Azure Privileged Identity Management (PIM) role activation requests.",
   "icon": "icon.png",
