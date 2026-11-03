@@ -6,21 +6,17 @@ import {
   MenuBarExtra,
   open,
 } from "@raycast/api";
-import { useExec } from "@raycast/utils";
+import { useCachedPromise } from "@raycast/utils";
 import {
-  activateRole,
-  APPROVER_URL,
-  azPath,
-  decideApproval,
-  ELIGIBLE_URL,
-  friendlyAzError,
-  parseEligibleRoles,
-  parsePendingApprovals,
+  activateOptimistically,
+  decideOptimistically,
+  loadActive,
+  loadEligible,
+  loadPending,
   prefs,
-  restGetArgs,
 } from "./pim";
 import type { EligibleRole, PendingRequest } from "./pim";
-import { runWithHud } from "./feedback";
+import { errorMessage, runWithHud } from "./feedback";
 
 const PIM_PORTAL_URL =
   "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade";
@@ -29,13 +25,15 @@ export default function MenuBar() {
   // Two single-command loads run in parallel, each cached independently
   // (stale-while-revalidate). onError is a no-op because a menu-bar command can't show
   // a toast — we surface a failure as an item instead.
-  const eligibleExec = useExec(azPath(), restGetArgs(ELIGIBLE_URL), {
-    parseOutput: ({ stdout }) => parseEligibleRoles(String(stdout ?? "")),
+  const eligibleExec = useCachedPromise(loadEligible, [], {
     keepPreviousData: true,
     onError: () => {},
   });
-  const pendingExec = useExec(azPath(), restGetArgs(APPROVER_URL), {
-    parseOutput: ({ stdout }) => parsePendingApprovals(String(stdout ?? "")),
+  const activeExec = useCachedPromise(loadActive, [], {
+    keepPreviousData: true,
+    onError: () => {},
+  });
+  const pendingExec = useCachedPromise(loadPending, [], {
     keepPreviousData: true,
     onError: () => {},
   });
@@ -48,11 +46,10 @@ export default function MenuBar() {
   // the menu and tears down the worker, so nothing may run after it (no revalidate —
   // the cache refreshes on the next open / interval).
   async function activate(role: EligibleRole) {
-    const { justification, activationDuration } = prefs();
     await runWithHud(
-      `Activated ${role.roleName} for ${activationDuration}`,
+      `Activated ${role.roleName} for ${prefs().activationDuration}`,
       "Activation failed",
-      () => activateRole(role, justification, activationDuration),
+      () => activateOptimistically(activeExec.mutate, role),
     );
   }
 
@@ -60,7 +57,7 @@ export default function MenuBar() {
     await runWithHud(
       `${result}d ${item.requestor} → ${item.roleName}`,
       `${result} failed`,
-      () => decideApproval(item.approvalId, result, prefs().justification),
+      () => decideOptimistically(pendingExec.mutate, item, result),
     );
   }
 
@@ -77,7 +74,7 @@ export default function MenuBar() {
       {error ? (
         <MenuBarExtra.Section title="Error">
           <MenuBarExtra.Item
-            title={friendlyAzError(error)}
+            title={errorMessage(error)}
             icon={Icon.Warning}
             onAction={() => open(PIM_PORTAL_URL)}
           />

@@ -1,12 +1,9 @@
-import { execFile } from "child_process";
-import { promisify } from "util";
-import { existsSync } from "fs";
-import { homedir } from "os";
 import { randomUUID } from "crypto";
 import { getPreferenceValues } from "@raycast/api";
+import type { MutatePromise } from "@raycast/utils";
 import { z } from "zod";
-
-const pexecFile = promisify(execFile);
+import { armList, armRequest, signedInPrincipalId } from "./arm";
+import { toPimError } from "./errors";
 
 // The generated `Preferences` type lies: an empty optional textfield is `undefined` at
 // runtime even though the type says `string`. Parse it into a guaranteed shape — trimmed,
@@ -19,7 +16,6 @@ const emptyOr = (fallback: string) =>
     .transform((s) => s || fallback);
 
 const PreferencesSchema = z.object({
-  azPath: emptyOr(""),
   justification: emptyOr("Reviewed via Raycast"),
   activationDuration: emptyOr("PT8H"),
   scope: emptyOr(""),
@@ -30,143 +26,48 @@ const PreferencesSchema = z.object({
  *
  * @returns The preference values with defaults applied.
  */
-export function prefs(): Preferences {
+export function prefs(): z.infer<typeof PreferencesSchema> {
   return PreferencesSchema.parse(getPreferenceValues<Preferences>());
 }
 
-// ---------------------------------------------------------------------------
-// az CLI adapter — the imperative shell around the user's authenticated `az`.
-//
-// ERRORS: expected failures here surface as thrown/rejected errors rather than a Result
-// type, deliberately. Raycast's async model is exception-based — useExec/useCachedPromise
-// populate `error` from rejections, mutate() rolls back on rejection, and runWithToast /
-// runWithHud catch to show a toast/HUD. Returning a Result would fight those handlers, so
-// we translate raw CLI failures into friendly messages at this boundary instead.
-// ---------------------------------------------------------------------------
+const AUTHZ = "/providers/Microsoft.Authorization";
 
-/**
- * Best-effort *synchronous* resolution of the `az` binary. useExec needs the file path up
- * front, so we can't do an async login-shell probe here — we check the common install
- * locations plus the user's override, then fall back to PATH. The "Azure CLI Path"
- * preference is the escape hatch when auto-detect misses.
- *
- * @returns An absolute path to `az`, or the bare command `"az"` to resolve via PATH.
- */
-export function azPath(): string {
-  const candidates = [
-    prefs().azPath,
-    "/opt/homebrew/bin/az",
-    "/usr/local/bin/az",
-    `${homedir()}/.local/share/mise/shims/az`,
-    `${homedir()}/.local/bin/az`,
-  ].filter(Boolean);
-  for (const c of candidates) if (existsSync(c)) return c;
-  return "az";
-}
-
-/**
- * Build the argument vector for a read-only `az rest` GET, used by the useExec loaders.
- *
- * @param url - The ARM URL to GET.
- * @returns The argument vector to pass to `az`.
- */
-export function restGetArgs(url: string): string[] {
-  return ["rest", "--method", "GET", "--url", url, "--only-show-errors"];
-}
+// Tenant-wide: `asTarget()` / `asApprover()` resolve across every subscription (verified),
+// so each load is a single collection GET.
+const ELIGIBLE_PATH = `${AUTHZ}/roleEligibilityScheduleInstances?api-version=2020-10-01&$filter=asTarget()`;
+const ACTIVE_PATH = `${AUTHZ}/roleAssignmentScheduleInstances?api-version=2020-10-01&$filter=asTarget()`;
+const AWAITING_APPROVAL_PATH = `${AUTHZ}/roleAssignmentScheduleRequests?api-version=2020-10-01&$filter=asTarget()%20and%20status%20eq%20'PendingApproval'`;
+const APPROVER_PATH = `${AUTHZ}/roleAssignmentScheduleRequests?api-version=2020-10-01&$filter=asApprover()`;
 
 /** The bare id (last path segment) of an ARM resource id; returns the input if it has none. */
 function lastSegment(id: string): string {
   return id.split("/").pop() || id;
 }
 
-/** Pull a human-readable message out of an unknown thrown value without casting. */
-function messageOf(e: unknown): string {
-  if (e && typeof e === "object") {
-    if ("stderr" in e && typeof e.stderr === "string" && e.stderr.trim()) {
-      return e.stderr.trim();
-    }
-    if ("message" in e && typeof e.message === "string" && e.message.trim()) {
-      return e.message.trim();
-    }
-  }
-  return String(e);
-}
-
 /**
- * Translate a raw `az`/child-process failure into a friendly message for the UI.
- * Shared by the useExec loaders (via their `error`) and the mutation helpers.
- *
- * @param e - The thrown value to translate.
- * @returns A short, user-facing error string.
+ * The join key between eligibilities, assignments and requests. Endpoints disagree on the
+ * role definition id's prefix and on casing, so only the bare GUID and the scope count.
  */
-export function friendlyAzError(e: unknown): string {
-  const msg = messageOf(e) || "az command failed";
-  if (/az login|AADSTS|Please run|not logged in|ExpiredToken/i.test(msg)) {
-    return "Not signed in to Azure. Run `az login` in a terminal, then retry.";
-  }
-  return msg.split("\n").slice(0, 4).join("\n");
+function roleKey(roleDefinitionId: string, scope: string): string {
+  return `${lastSegment(roleDefinitionId).toLowerCase()}|${scope.toLowerCase()}`;
 }
 
-// Imperative az call for mutations (activate/approve/deny). A 20s timeout prevents a hung
-// request from wedging the command; useExec gives the read loaders their own timeout.
-async function az(args: string[]): Promise<string> {
-  try {
-    const { stdout } = await pexecFile(
-      azPath(),
-      [...args, "--only-show-errors"],
-      { maxBuffer: 32 * 1024 * 1024, timeout: 20_000 },
-    );
-    return stdout;
-  } catch (e) {
-    throw new Error(friendlyAzError(e));
-  }
+/** Parse list items one by one, so one malformed item can't hide the rest. */
+function parseEach<T>(
+  schema: z.ZodType<T>,
+  items: unknown[],
+  what: string,
+): T[] {
+  return items.flatMap((item) => {
+    const parsed = schema.safeParse(item);
+    if (parsed.success) return [parsed.data];
+    console.warn(`Skipping malformed ${what}:`, z.prettifyError(parsed.error));
+    return [];
+  });
 }
-
-/** Run an `az rest` write (PUT/PATCH) or GET and return the raw parsed JSON as `unknown`. */
-async function azRest(
-  method: string,
-  url: string,
-  body?: unknown,
-): Promise<unknown> {
-  const args = ["rest", "--method", method, "--url", url];
-  if (body !== undefined) {
-    args.push(
-      "--headers",
-      "Content-Type=application/json",
-      "--body",
-      JSON.stringify(body),
-    );
-  }
-  const out = (await az(args)).trim();
-  return out ? JSON.parse(out) : null;
-}
-
-let cachedUser: string | undefined;
-
-/** Resolve (and cache) the signed-in user's object id — required to self-activate a role. */
-async function signedInUserId(): Promise<string> {
-  if (cachedUser) return cachedUser;
-  const id = (
-    await az(["ad", "signed-in-user", "show", "--query", "id", "-o", "tsv"])
-  ).trim();
-  if (!id) throw new Error("Could not resolve your user id from Azure.");
-  cachedUser = id;
-  return id;
-}
-
-const ARM = "https://management.azure.com";
-
-/**
- * Tenant-wide eligible-roles endpoint. No subscription id needed: `asTarget()` resolves
- * across the whole tenant (verified), so a load is a single `az rest` call.
- */
-export const ELIGIBLE_URL = `${ARM}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version=2020-10-01&$filter=asTarget()`;
-
-/** Tenant-wide pending-approvals endpoint (`asApprover()`), analogous to {@link ELIGIBLE_URL}. */
-export const APPROVER_URL = `${ARM}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests?api-version=2020-10-01&$filter=asApprover()`;
 
 // ---------------------------------------------------------------------------
-// Boundary schemas — parse the untrusted `az rest` JSON into domain types. Unknown keys
+// Boundary schemas — parse the untrusted ARM JSON into domain types. Unknown keys
 // are stripped; everything the ARM API may omit is optional. Parse, don't validate.
 // ---------------------------------------------------------------------------
 
@@ -196,24 +97,18 @@ const InstanceSchema = z.object({
   }),
 });
 
-const StageListSchema = z.object({
-  value: z
-    .array(
-      z.object({
-        name: z.string(),
-        properties: z.object({ status: z.string() }),
-      }),
-    )
-    .default([]),
+const StageSchema = z.object({
+  name: z.string(),
+  properties: z.object({ status: z.string() }),
 });
 
 // ---------------------------------------------------------------------------
-// Eligible roles (self-activation)
+// Eligible roles and their activation state (self-activation)
 // ---------------------------------------------------------------------------
 
 /** An Azure resource role the signed-in user is eligible to self-activate. */
 export type EligibleRole = {
-  /** Stable de-dup key (`roleDefinitionId|scope`). */
+  /** Join and de-dup key, see {@link roleKey}. */
   readonly key: string;
   readonly roleName: string;
   readonly scopeName: string;
@@ -229,7 +124,7 @@ const EligibleRoleSchema = InstanceSchema.transform((i): EligibleRole => {
   const { properties: p } = i;
   const ep = p.expandedProperties;
   return {
-    key: `${p.roleDefinitionId}|${p.scope}`,
+    key: roleKey(p.roleDefinitionId, p.scope),
     roleName: ep.roleDefinition.displayName,
     scopeName: ep.scope.displayName ?? p.scope,
     scope: p.scope,
@@ -238,26 +133,21 @@ const EligibleRoleSchema = InstanceSchema.transform((i): EligibleRole => {
   };
 });
 
-const EligibleListSchema = z.object({
-  value: z.array(EligibleRoleSchema).default([]),
-});
-
 /**
- * Parse `az rest` stdout for {@link ELIGIBLE_URL} into deduped, scope-filtered, sorted roles.
+ * Load the roles you can self-activate, deduped, filtered by the scope preference, and
+ * sorted by role name.
  *
- * The schema does the wire → domain mapping; dedup, the preference-driven scope filter, and
- * sorting stay here (they depend on {@link prefs} and are view concerns, not boundary parsing).
- *
- * @param stdout - Raw stdout from the `az rest` GET (may be empty).
- * @returns The eligible roles, sorted by role name.
+ * @returns The eligible roles.
  */
-export function parseEligibleRoles(
-  stdout: string,
-): ReadonlyArray<EligibleRole> {
-  const { value } = EligibleListSchema.parse(stdout ? JSON.parse(stdout) : {});
+export async function loadEligible(): Promise<ReadonlyArray<EligibleRole>> {
+  const roles = parseEach(
+    EligibleRoleSchema,
+    await armList(ELIGIBLE_PATH),
+    "eligible role",
+  );
   const scopeFilter = prefs().scope.toLowerCase();
   const unique = new Map(
-    value.map((role): [string, EligibleRole] => [role.key, role]),
+    roles.map((role): [string, EligibleRole] => [role.key, role]),
   );
   return [...unique.values()]
     .filter(
@@ -268,34 +158,243 @@ export function parseEligibleRoles(
     .sort((a, b) => a.roleName.localeCompare(b.roleName));
 }
 
+/** Where a role stands for the signed-in user. */
+export type Activation =
+  | { readonly state: "inactive" }
+  | { readonly state: "activating" }
+  | { readonly state: "pendingApproval" }
+  | {
+      readonly state: "active";
+      /** Absent for a permanent assignment. */
+      readonly until?: Date;
+    };
+
+/** Activation state per {@link EligibleRole.key}. A missing key means inactive. */
+export type Activations = Readonly<Record<string, Activation>>;
+
+const ActiveAssignmentSchema = z
+  .object({
+    properties: z.object({
+      roleDefinitionId: z.string(),
+      scope: z.string(),
+      endDateTime: z.string().nullish(),
+    }),
+  })
+  .transform(({ properties: p }): [string, Activation] => [
+    roleKey(p.roleDefinitionId, p.scope),
+    {
+      state: "active",
+      until: p.endDateTime ? new Date(p.endDateTime) : undefined,
+    },
+  ]);
+
+const AwaitingApprovalSchema = z
+  .object({
+    properties: z.object({ roleDefinitionId: z.string(), scope: z.string() }),
+  })
+  .transform(({ properties: p }): [string, Activation] => [
+    roleKey(p.roleDefinitionId, p.scope),
+    { state: "pendingApproval" },
+  ]);
+
+/**
+ * Load your active role assignments and your own activation requests awaiting approval.
+ *
+ * @returns Activation state keyed like {@link EligibleRole.key}.
+ */
+export async function loadActive(): Promise<Activations> {
+  const [assignments, awaiting] = await Promise.all([
+    armList(ACTIVE_PATH),
+    armList(AWAITING_APPROVAL_PATH),
+  ]);
+  return Object.fromEntries([
+    ...parseEach(AwaitingApprovalSchema, awaiting, "activation request"),
+    ...parseEach(ActiveAssignmentSchema, assignments, "role assignment"),
+  ]);
+}
+
+const INACTIVE: Activation = { state: "inactive" };
+
+/**
+ * The activation state of one role. A cached assignment past its end counts as inactive.
+ *
+ * @param activations - Loaded activation state, if any yet.
+ * @param role - The role to look up.
+ * @returns The role's activation state.
+ */
+export function activationOf(
+  activations: Activations | undefined,
+  role: EligibleRole,
+): Activation {
+  const activation = activations?.[role.key] ?? INACTIVE;
+  const expired =
+    activation.state === "active" &&
+    !!activation.until &&
+    activation.until.getTime() <= Date.now();
+  return expired ? INACTIVE : activation;
+}
+
+/**
+ * Format an activation state as a short status label.
+ *
+ * @param activation - The state to label.
+ * @returns The label, or `undefined` for an inactive role.
+ */
+export function activationLabel(activation: Activation): string | undefined {
+  switch (activation.state) {
+    case "inactive":
+      return undefined;
+    case "activating":
+      return "Activating…";
+    case "pendingApproval":
+      return "Awaiting approval";
+    case "active":
+      return activation.until
+        ? `Active until ${formatTime(activation.until)}`
+        : "Active";
+  }
+}
+
+function formatTime(date: Date): string {
+  return date.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+const DURATION = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/;
+
+/** Add an ISO 8601 duration made of days, hours, minutes and seconds. */
+function addDuration(start: Date, iso: string): Date | undefined {
+  const match = DURATION.exec(iso);
+  if (!match) return undefined;
+  const [d = 0, h = 0, m = 0, s = 0] = match
+    .slice(1)
+    .map((part) => Number(part ?? 0));
+  return new Date(start.getTime() + (((d * 24 + h) * 60 + m) * 60 + s) * 1000);
+}
+
+/** What a self-activation request led to. */
+export type ActivationOutcome =
+  | { readonly kind: "activated"; readonly until?: Date }
+  | { readonly kind: "pendingApproval" }
+  | { readonly kind: "alreadyActive" };
+
+const ScheduleRequestResponseSchema = z.object({
+  properties: z.object({ status: z.string() }),
+});
+
 /**
  * Self-activate an eligible role for the given duration (PIM `SelfActivate` request).
- * Rejects on failure — see the ERRORS note above.
- *
- * @param role - The eligible role to activate.
- * @param justification - Business justification recorded on Azure.
- * @param duration - ISO 8601 duration, e.g. `PT8H`.
+ * An existing assignment counts as success.
  */
-export async function activateRole(
+async function activateRole(
   role: EligibleRole,
   justification: string,
   duration: string,
-): Promise<void> {
-  const principalId = await signedInUserId();
-  const name = randomUUID();
-  const url = `${ARM}${role.scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/${name}?api-version=2020-10-01`;
-  await azRest("PUT", url, {
-    properties: {
-      principalId,
-      roleDefinitionId: role.roleDefinitionId,
-      requestType: "SelfActivate",
-      justification,
-      scheduleInfo: {
-        startDateTime: null,
-        expiration: { type: "AfterDuration", duration },
+): Promise<ActivationOutcome> {
+  const principalId = await signedInPrincipalId();
+  const path = `${role.scope}${AUTHZ}/roleAssignmentScheduleRequests/${randomUUID()}?api-version=2020-10-01`;
+  let response: unknown;
+  try {
+    response = await armRequest("PUT", path, {
+      properties: {
+        principalId,
+        roleDefinitionId: role.roleDefinitionId,
+        requestType: "SelfActivate",
+        justification,
+        scheduleInfo: {
+          startDateTime: null,
+          expiration: { type: "AfterDuration", duration },
+        },
       },
+    });
+  } catch (e) {
+    if (toPimError(e).kind === "AlreadyActive")
+      return { kind: "alreadyActive" };
+    throw e;
+  }
+  // The request is accepted at this point, so an unreadable status must not fail it.
+  const parsed = ScheduleRequestResponseSchema.safeParse(response);
+  const status = parsed.success ? parsed.data.properties.status : "";
+  return /^Pending(Approval|AdminDecision)/.test(status)
+    ? { kind: "pendingApproval" }
+    : { kind: "activated", until: addDuration(new Date(), duration) };
+}
+
+/**
+ * Describe an activation outcome in one line.
+ *
+ * @param role - The role that was activated.
+ * @param outcome - What {@link activateOptimistically} returned.
+ * @returns A short success message.
+ */
+export function activationMessage(
+  role: EligibleRole,
+  outcome: ActivationOutcome,
+): string {
+  switch (outcome.kind) {
+    case "activated":
+      return outcome.until
+        ? `Activated ${role.roleName} until ${formatTime(outcome.until)}`
+        : `Activated ${role.roleName}`;
+    case "pendingApproval":
+      return `Requested ${role.roleName}, awaiting approval`;
+    case "alreadyActive":
+      return `${role.roleName} is already active`;
+  }
+}
+
+function withActivation(
+  activations: Activations | undefined,
+  key: string,
+  activation: Activation,
+): Activations {
+  return { ...activations, [key]: activation };
+}
+
+/**
+ * Activate a role through the `mutate` of the hook that holds {@link loadActive}'s data:
+ * the row shows as activating at once, then as the outcome. A failure rolls the row back
+ * and rethrows. Only an already-active outcome revalidates, to learn the real end time.
+ *
+ * The outcome is written in a second `mutate` because a load already in flight when the
+ * user clicked lands without the optimistic row, and ARM lists a fresh assignment late.
+ *
+ * @param mutate - The `mutate` returned by the activations hook.
+ * @param role - The role to activate.
+ * @returns What the activation led to.
+ */
+export async function activateOptimistically(
+  mutate: MutatePromise<
+    Activations | undefined,
+    Activations | undefined,
+    ActivationOutcome
+  >,
+  role: EligibleRole,
+): Promise<ActivationOutcome> {
+  const { justification, activationDuration } = prefs();
+  const outcome = await mutate(
+    activateRole(role, justification, activationDuration),
+    {
+      optimisticUpdate: (current) =>
+        withActivation(current, role.key, { state: "activating" }),
+      shouldRevalidateAfter: false,
     },
+  );
+  const after: Activation =
+    outcome.kind === "pendingApproval"
+      ? { state: "pendingApproval" }
+      : {
+          state: "active",
+          until: outcome.kind === "activated" ? outcome.until : undefined,
+        };
+  await mutate(undefined, {
+    optimisticUpdate: (current) => withActivation(current, role.key, after),
+    shouldRevalidateAfter: outcome.kind === "alreadyActive",
   });
+  return outcome;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,25 +439,19 @@ const PendingRequestSchema = InstanceSchema.transform(
   },
 );
 
-const PendingListSchema = z.object({
-  value: z.array(PendingRequestSchema).default([]),
-});
-
 /**
- * Parse `az rest` stdout for {@link APPROVER_URL} into the requests pending your approval.
+ * Load the requests pending your approval, filtered by the scope preference, oldest first.
  *
- * The schema does the wire → domain mapping and drops non-`PendingApproval` rows (to `null`);
- * the preference-driven scope filter and oldest-first sort stay here as view concerns.
- *
- * @param stdout - Raw stdout from the `az rest` GET (may be empty).
- * @returns The pending requests, oldest first.
+ * @returns The pending requests.
  */
-export function parsePendingApprovals(
-  stdout: string,
-): ReadonlyArray<PendingRequest> {
-  const { value } = PendingListSchema.parse(stdout ? JSON.parse(stdout) : {});
+export async function loadPending(): Promise<ReadonlyArray<PendingRequest>> {
+  const requests = parseEach(
+    PendingRequestSchema,
+    await armList(APPROVER_PATH),
+    "approval request",
+  );
   const scopeFilter = prefs().scope.toLowerCase();
-  return value
+  return requests
     .filter((r): r is PendingRequest => r !== null)
     .filter(
       (r) => !scopeFilter || r.scopeName.toLowerCase().includes(scopeFilter),
@@ -366,32 +459,64 @@ export function parsePendingApprovals(
     .sort((a, b) => (a.createdOn ?? "").localeCompare(b.createdOn ?? ""));
 }
 
-/**
- * Approve or deny a pending request by patching its actionable approval stage.
- * Rejects on failure — see the ERRORS note above.
- *
- * @param approvalId - The approval id from {@link PendingRequest.approvalId}.
- * @param result - `Approve` or `Deny`.
- * @param justification - Business justification recorded on Azure.
- */
-export async function decideApproval(
+/** Whether your decision was recorded, or another approver got there first. */
+export type DecisionOutcome = "decided" | "alreadyResolved";
+
+/** Approve or deny a pending request by patching its open approval stage. */
+async function decideApproval(
   approvalId: string,
   result: "Approve" | "Deny",
   justification: string,
-): Promise<void> {
-  const stagesUrl = `${ARM}/providers/Microsoft.Authorization/roleAssignmentApprovals/${approvalId}/stages?api-version=2021-01-01-preview`;
-  const { value: stages } = StageListSchema.parse(
-    (await azRest("GET", stagesUrl)) ?? {},
-  );
-  const stage =
-    stages.find((s) => s.properties.status !== "Completed") ?? stages[0];
-  if (!stage) {
-    throw new Error(
-      "No actionable approval stage found — the request may have already been resolved.",
-    );
+): Promise<DecisionOutcome> {
+  const approval = `${AUTHZ}/roleAssignmentApprovals/${approvalId}`;
+  let stages: unknown[];
+  try {
+    stages = await armList(`${approval}/stages?api-version=2021-01-01-preview`);
+  } catch (e) {
+    if (toPimError(e).status === 404) return "alreadyResolved";
+    throw e;
   }
-  const patchUrl = `${ARM}/providers/Microsoft.Authorization/roleAssignmentApprovals/${approvalId}/stages/${stage.name}?api-version=2021-01-01-preview`;
-  await azRest("PATCH", patchUrl, {
-    properties: { reviewResult: result, justification },
+  const open = parseEach(StageSchema, stages, "approval stage").find(
+    (s) => s.properties.status !== "Completed",
+  );
+  if (!open) return "alreadyResolved";
+  await armRequest(
+    "PATCH",
+    `${approval}/stages/${open.name}?api-version=2021-01-01-preview`,
+    { properties: { reviewResult: result, justification } },
+  );
+  return "decided";
+}
+
+/**
+ * Approve or deny through the `mutate` of the hook that holds {@link loadPending}'s data.
+ * The row disappears at once and stays gone when another approver already resolved it; a
+ * failure brings it back and rethrows. The removal is applied twice for the same reason as
+ * in {@link activateOptimistically}.
+ *
+ * @param mutate - The `mutate` returned by the pending-requests hook.
+ * @param request - The request to decide.
+ * @param result - `Approve` or `Deny`.
+ * @returns Whether your decision was recorded or someone else's already was.
+ */
+export async function decideOptimistically(
+  mutate: MutatePromise<
+    ReadonlyArray<PendingRequest> | undefined,
+    ReadonlyArray<PendingRequest> | undefined,
+    DecisionOutcome
+  >,
+  request: PendingRequest,
+  result: "Approve" | "Deny",
+): Promise<DecisionOutcome> {
+  const without = (current: ReadonlyArray<PendingRequest> | undefined) =>
+    (current ?? []).filter((r) => r.approvalId !== request.approvalId);
+  const outcome = await mutate(
+    decideApproval(request.approvalId, result, prefs().justification),
+    { optimisticUpdate: without, shouldRevalidateAfter: false },
+  );
+  await mutate(undefined, {
+    optimisticUpdate: without,
+    shouldRevalidateAfter: false,
   });
+  return outcome;
 }

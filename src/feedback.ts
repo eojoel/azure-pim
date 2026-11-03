@@ -1,13 +1,14 @@
 import { showHUD, showToast, Toast } from "@raycast/api";
+import { describeError } from "./errors";
 
 /**
  * Extract a display message from an unknown thrown value.
  *
  * @param e - The thrown value.
- * @returns The error message, or its string form.
+ * @returns The classified, user-facing message.
  */
 export function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return describeError(e).message;
 }
 
 /** Titles for the three states of a toast-wrapped mutation. */
@@ -26,7 +27,7 @@ export type ToastLabels = {
  */
 export async function runWithToast(
   labels: ToastLabels,
-  fn: () => Promise<void>,
+  fn: () => Promise<unknown>,
 ): Promise<boolean> {
   const toast = await showToast({
     style: Toast.Style.Animated,
@@ -58,7 +59,7 @@ export async function runWithToast(
 export async function runWithHud(
   success: string,
   failurePrefix: string,
-  fn: () => Promise<void>,
+  fn: () => Promise<unknown>,
 ): Promise<void> {
   try {
     await fn();

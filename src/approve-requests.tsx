@@ -7,27 +7,16 @@ import {
   Icon,
   List,
 } from "@raycast/api";
-import { useExec } from "@raycast/utils";
-import {
-  APPROVER_URL,
-  azPath,
-  decideApproval,
-  friendlyAzError,
-  parsePendingApprovals,
-  prefs,
-  restGetArgs,
-} from "./pim";
+import { useCachedPromise } from "@raycast/utils";
+import { decideOptimistically, loadPending } from "./pim";
 import type { PendingRequest } from "./pim";
-import { runWithToast } from "./feedback";
+import { errorMessage, runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error, mutate } = useExec(
-    azPath(),
-    restGetArgs(APPROVER_URL),
-    {
-      parseOutput: ({ stdout }) => parsePendingApprovals(String(stdout ?? "")),
-      keepPreviousData: true,
-    },
+  const { data, isLoading, revalidate, error, mutate } = useCachedPromise(
+    loadPending,
+    [],
+    { keepPreviousData: true },
   );
 
   async function decide(item: PendingRequest, result: "Approve" | "Deny") {
@@ -45,18 +34,13 @@ export default function Command() {
     });
     if (!confirmed) return;
 
-    // Optimistically drop the row; mutate rolls back on error and revalidates after.
     await runWithToast(
       {
         pending: result === "Approve" ? "Approving…" : "Denying…",
         success: `${result}d ${item.requestor}`,
         failure: `${result} failed`,
       },
-      () =>
-        mutate(decideApproval(item.approvalId, result, prefs().justification), {
-          optimisticUpdate: (current) =>
-            (current ?? []).filter((r) => r.approvalId !== item.approvalId),
-        }),
+      () => decideOptimistically(mutate, item, result),
     );
   }
 
@@ -69,7 +53,7 @@ export default function Command() {
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't load requests"
-          description={friendlyAzError(error)}
+          description={errorMessage(error)}
         />
       ) : (
         <List.EmptyView

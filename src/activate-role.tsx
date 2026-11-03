@@ -1,37 +1,26 @@
 import { Action, ActionPanel, Color, Icon, List } from "@raycast/api";
-import { useExec } from "@raycast/utils";
-import {
-  activateRole,
-  azPath,
-  ELIGIBLE_URL,
-  friendlyAzError,
-  parseEligibleRoles,
-  prefs,
-  restGetArgs,
-} from "./pim";
+import { useCachedPromise } from "@raycast/utils";
+import { activateOptimistically, loadActive, loadEligible, prefs } from "./pim";
 import type { EligibleRole } from "./pim";
-import { runWithToast } from "./feedback";
+import { errorMessage, runWithToast } from "./feedback";
 
 export default function Command() {
-  const { data, isLoading, revalidate, error } = useExec(
-    azPath(),
-    restGetArgs(ELIGIBLE_URL),
-    {
-      parseOutput: ({ stdout }) => parseEligibleRoles(String(stdout ?? "")),
-      keepPreviousData: true,
-    },
+  const { data, isLoading, revalidate, error } = useCachedPromise(
+    loadEligible,
+    [],
+    { keepPreviousData: true },
   );
-  const { justification, activationDuration } = prefs();
+  const active = useCachedPromise(loadActive, [], { keepPreviousData: true });
+  const { activationDuration } = prefs();
 
   async function activate(role: EligibleRole) {
-    // Activation doesn't change eligibility, so no revalidate afterwards.
     await runWithToast(
       {
         pending: `Activating ${role.roleName}…`,
         success: `Requested ${role.roleName} on ${role.scopeName} for ${activationDuration}`,
         failure: "Activation failed",
       },
-      () => activateRole(role, justification, activationDuration),
+      () => activateOptimistically(active.mutate, role),
     );
   }
 
@@ -44,7 +33,7 @@ export default function Command() {
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't load eligible roles"
-          description={friendlyAzError(error)}
+          description={errorMessage(error)}
         />
       ) : (
         <List.EmptyView
