@@ -10,37 +10,42 @@ import {
 import { useCachedPromise } from "@raycast/utils";
 import { decideOptimistically, loadPending } from "./pim";
 import type { PendingRequest } from "./pim";
-import { errorMessage, runWithToast } from "./feedback";
+import { describeError } from "./errors";
+import { recoverySteps, runWithToast, showErrorToast } from "./feedback";
+
+const LOAD_FAILED = "Couldn't load requests";
 
 export default function Command() {
   const { data, isLoading, revalidate, error, mutate } = useCachedPromise(
     loadPending,
     [],
-    { keepPreviousData: true },
+    {
+      keepPreviousData: true,
+      onError: (e) => showErrorToast(e, LOAD_FAILED, (): void => revalidate()),
+    },
   );
+  const failure = error && describeError(error, LOAD_FAILED);
 
   async function decide(item: PendingRequest, result: "Approve" | "Deny") {
-    const confirmed = await confirmAlert({
-      title: `${result} request?`,
-      message: `${item.requestor} → ${item.roleName}\n${item.scopeName}`,
-      icon: result === "Approve" ? Icon.CheckCircle : Icon.XMarkCircle,
-      primaryAction: {
-        title: result,
-        style:
-          result === "Deny"
-            ? Alert.ActionStyle.Destructive
-            : Alert.ActionStyle.Default,
-      },
-    });
-    if (!confirmed) return;
-
+    if (result === "Deny") {
+      const confirmed = await confirmAlert({
+        title: "Deny request?",
+        message: `${item.requestor} → ${item.roleName}\n${item.scopeName}`,
+        icon: Icon.XMarkCircle,
+        primaryAction: { title: "Deny", style: Alert.ActionStyle.Destructive },
+      });
+      if (!confirmed) return;
+    }
     await runWithToast(
       {
         pending: result === "Approve" ? "Approving…" : "Denying…",
-        success: `${result}d ${item.requestor}`,
         failure: `${result} failed`,
+        retry: () => decide(item, result),
       },
-      () => decideOptimistically(mutate, item, result),
+      async () =>
+        (await decideOptimistically(mutate, item, result)) === "decided"
+          ? `${result}d ${item.requestor}`
+          : "Already handled by someone else",
     );
   }
 
@@ -49,11 +54,23 @@ export default function Command() {
       isLoading={isLoading}
       searchBarPlaceholder="Filter pending PIM requests…"
     >
-      {error ? (
+      {failure ? (
         <List.EmptyView
           icon={Icon.Warning}
-          title="Couldn't load requests"
-          description={errorMessage(error)}
+          title={failure.title}
+          description={failure.message}
+          actions={
+            <ActionPanel>
+              {recoverySteps(failure.recovery, revalidate).map((step) => (
+                <Action
+                  key={step.title}
+                  title={step.title}
+                  icon={step.icon}
+                  onAction={step.run}
+                />
+              ))}
+            </ActionPanel>
+          }
         />
       ) : (
         <List.EmptyView

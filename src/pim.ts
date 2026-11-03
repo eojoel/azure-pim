@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
-import { getPreferenceValues } from "@raycast/api";
+import { Color, getPreferenceValues, Icon } from "@raycast/api";
+import type { Image } from "@raycast/api";
 import type { MutatePromise } from "@raycast/utils";
 import { z } from "zod";
 import { armList, armRequest, signedInPrincipalId } from "./arm";
@@ -233,6 +234,14 @@ export function activationOf(
     activation.until.getTime() <= Date.now();
   return expired ? INACTIVE : activation;
 }
+
+/** Row icon per activation state, shared by the list and the menu bar. */
+export const ACTIVATION_ICON: Record<Activation["state"], Image.ImageLike> = {
+  inactive: { source: Icon.Lock, tintColor: Color.Blue },
+  activating: { source: Icon.CircleProgress, tintColor: Color.Yellow },
+  pendingApproval: { source: Icon.Clock, tintColor: Color.Orange },
+  active: { source: Icon.CheckCircle, tintColor: Color.Green },
+};
 
 /**
  * Format an activation state as a short status label.

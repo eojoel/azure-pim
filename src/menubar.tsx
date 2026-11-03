@@ -7,57 +7,71 @@ import {
   open,
 } from "@raycast/api";
 import { useCachedPromise } from "@raycast/utils";
+import { useState } from "react";
 import {
+  ACTIVATION_ICON,
   activateOptimistically,
+  activationLabel,
+  activationMessage,
+  activationOf,
   decideOptimistically,
   loadActive,
   loadEligible,
   loadPending,
-  prefs,
 } from "./pim";
 import type { EligibleRole, PendingRequest } from "./pim";
-import { errorMessage, runWithHud } from "./feedback";
+import { describeError } from "./errors";
+import { PIM_PORTAL_URL, recoverySteps, runWithHud } from "./feedback";
 
-const PIM_PORTAL_URL =
-  "https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade";
+// A menu-bar command can't show toasts; failures render as a menu section instead.
+const QUIET = { keepPreviousData: true, onError: () => {} };
 
 export default function MenuBar() {
-  // Two single-command loads run in parallel, each cached independently
-  // (stale-while-revalidate). onError is a no-op because a menu-bar command can't show
-  // a toast — we surface a failure as an item instead.
-  const eligibleExec = useCachedPromise(loadEligible, [], {
-    keepPreviousData: true,
-    onError: () => {},
-  });
-  const activeExec = useCachedPromise(loadActive, [], {
-    keepPreviousData: true,
-    onError: () => {},
-  });
-  const pendingExec = useCachedPromise(loadPending, [], {
-    keepPreviousData: true,
-    onError: () => {},
-  });
-  const eligible = eligibleExec.data ?? [];
-  const pending = pendingExec.data ?? [];
-  const isLoading = eligibleExec.isLoading || pendingExec.isLoading;
-  const error = eligibleExec.error ?? pendingExec.error;
+  const eligibleQuery = useCachedPromise(loadEligible, [], QUIET);
+  const activeQuery = useCachedPromise(loadActive, [], QUIET);
+  const pendingQuery = useCachedPromise(loadPending, [], QUIET);
+  // Raycast unloads a menu-bar command once the menu closes unless isLoading is true, so
+  // this keeps the worker alive from the click until the HUD.
+  const [isMutating, setMutating] = useState(false);
+  const eligible = eligibleQuery.data ?? [];
+  const pending = pendingQuery.data ?? [];
+  const isLoading =
+    isMutating ||
+    eligibleQuery.isLoading ||
+    activeQuery.isLoading ||
+    pendingQuery.isLoading;
+  const error = eligibleQuery.error ?? pendingQuery.error ?? activeQuery.error;
+  const failure = error && describeError(error, "Couldn't load PIM data");
 
-  // runWithHud does the async work then shows a HUD as the LAST step; the HUD closes
-  // the menu and tears down the worker, so nothing may run after it (no revalidate —
-  // the cache refreshes on the next open / interval).
-  async function activate(role: EligibleRole) {
-    await runWithHud(
-      `Activated ${role.roleName} for ${prefs().activationDuration}`,
-      "Activation failed",
-      () => activateOptimistically(activeExec.mutate, role),
+  function retryAll(): void {
+    eligibleQuery.revalidate();
+    activeQuery.revalidate();
+    pendingQuery.revalidate();
+  }
+
+  // Each mutation applies its optimistic update to the cached data first, so the title
+  // and the next open reflect it even if the worker dies; the HUD comes last.
+  async function withHud(failureTitle: string, fn: () => Promise<string>) {
+    setMutating(true);
+    await runWithHud(failureTitle, fn);
+    setMutating(false);
+  }
+
+  function activate(role: EligibleRole) {
+    return withHud("Activation failed", async () =>
+      activationMessage(
+        role,
+        await activateOptimistically(activeQuery.mutate, role),
+      ),
     );
   }
 
-  async function decide(item: PendingRequest, result: "Approve" | "Deny") {
-    await runWithHud(
-      `${result}d ${item.requestor} → ${item.roleName}`,
-      `${result} failed`,
-      () => decideOptimistically(pendingExec.mutate, item, result),
+  function decide(item: PendingRequest, result: "Approve" | "Deny") {
+    return withHud(`${result} failed`, async () =>
+      (await decideOptimistically(pendingQuery.mutate, item, result)) ===
+      "decided"
+        ? `${result}d ${item.requestor} → ${item.roleName}`
+        : "Already handled by someone else",
     );
   }
 
@@ -71,13 +85,21 @@ export default function MenuBar() {
       tooltip="Azure PIM"
       isLoading={isLoading}
     >
-      {error ? (
-        <MenuBarExtra.Section title="Error">
+      {failure ? (
+        <MenuBarExtra.Section title={failure.title}>
           <MenuBarExtra.Item
-            title={errorMessage(error)}
+            title={failure.message}
+            tooltip={failure.message}
             icon={Icon.Warning}
-            onAction={() => open(PIM_PORTAL_URL)}
           />
+          {recoverySteps(failure.recovery, retryAll).map((step) => (
+            <MenuBarExtra.Item
+              key={step.title}
+              title={step.title}
+              icon={step.icon}
+              onAction={step.run}
+            />
+          ))}
         </MenuBarExtra.Section>
       ) : null}
 
@@ -87,15 +109,24 @@ export default function MenuBar() {
             title={isLoading ? "Loading…" : "No eligible roles"}
           />
         ) : (
-          eligible.map((role) => (
-            <MenuBarExtra.Item
-              key={role.key}
-              icon={{ source: Icon.Lock, tintColor: Color.Blue }}
-              title={role.roleName}
-              subtitle={role.scopeName}
-              onAction={() => activate(role)}
-            />
-          ))
+          eligible.map((role) => {
+            const activation = activationOf(activeQuery.data, role);
+            return (
+              <MenuBarExtra.Item
+                key={role.key}
+                icon={ACTIVATION_ICON[activation.state]}
+                title={role.roleName}
+                subtitle={[activationLabel(activation), role.scopeName]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onAction={
+                  activation.state === "inactive"
+                    ? () => activate(role)
+                    : undefined
+                }
+              />
+            );
+          })
         )}
       </MenuBarExtra.Section>
 
