@@ -3,8 +3,8 @@
 Activate your own Azure **Privileged Identity Management (PIM)** roles and approve
 other people's activation requests — from Raycast, including the macOS menu bar.
 
-It reuses your existing `az login` session (it shells out to the Azure CLI), so
-there's no separate auth to set up.
+It reuses your existing `az login` session (it asks the Azure CLI for an access token),
+so there's no separate auth to set up.
 
 ## Commands
 
@@ -19,9 +19,14 @@ there's no separate auth to set up.
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/) installed and signed in (`az login`).
 - PIM enabled for Azure **resource** roles on your subscription.
 
-## How it works (Azure REST via `az rest`)
+## How it works (Azure REST)
+
+The extension runs `az account get-access-token` once per token lifetime, caches the
+token in Raycast's encrypted local storage, and calls Azure Resource Manager directly.
 
 - **Eligible roles** — `GET .../roleEligibilityScheduleInstances?$filter=asTarget()`
+- **Active roles** — `GET .../roleAssignmentScheduleInstances?$filter=asTarget()`, plus your
+  own requests with `status eq 'PendingApproval'`
 - **Self-activate** — `PUT .../roleAssignmentScheduleRequests/{guid}` with `requestType: SelfActivate`
 - **Pending approvals** — `GET .../roleAssignmentScheduleRequests?$filter=asApprover()`
 - **Approve / deny** — `GET .../roleAssignmentApprovals/{approvalId}/stages`, then
