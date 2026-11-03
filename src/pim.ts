@@ -74,6 +74,11 @@ export function restGetArgs(url: string): string[] {
   return ["rest", "--method", "GET", "--url", url, "--only-show-errors"];
 }
 
+/** The bare id (last path segment) of an ARM resource id; returns the input if it has none. */
+function lastSegment(id: string): string {
+  return id.split("/").pop() || id;
+}
+
 /** Pull a human-readable message out of an unknown thrown value without casting. */
 function messageOf(e: unknown): string {
   if (e && typeof e === "object") {
@@ -195,8 +200,8 @@ const StageListSchema = z.object({
   value: z
     .array(
       z.object({
-        name: z.string().optional(),
-        properties: z.object({ status: z.string().optional() }).optional(),
+        name: z.string(),
+        properties: z.object({ status: z.string() }),
       }),
     )
     .default([]),
@@ -299,7 +304,7 @@ export async function activateRole(
 
 /** An activation request from another user that is pending the signed-in user's approval. */
 export type PendingRequest = {
-  /** The approval id (== the schedule-request name) used to fetch/patch stages. */
+  /** The bare approval id (last path segment) used to fetch/patch approval stages. */
   readonly approvalId: string;
   readonly requestor: string;
   readonly requestorEmail?: string;
@@ -322,7 +327,8 @@ const PendingRequestSchema = InstanceSchema.transform(
     if (!p.status.startsWith("PendingApproval")) return null;
     const ep = p.expandedProperties;
     return {
-      approvalId: p.approvalId ?? i.name,
+      // ARM returns approvalId as a full resource path; we want the bare id for URL building.
+      approvalId: lastSegment(p.approvalId ?? i.name),
       requestor: ep.principal.displayName ?? p.principalId ?? "Unknown",
       requestorEmail: ep.principal.email,
       roleName: ep.roleDefinition.displayName,
@@ -378,7 +384,7 @@ export async function decideApproval(
     (await azRest("GET", stagesUrl)) ?? {},
   );
   const stage =
-    stages.find((s) => s.properties?.status !== "Completed") ?? stages[0];
+    stages.find((s) => s.properties.status !== "Completed") ?? stages[0];
   if (!stage) {
     throw new Error(
       "No actionable approval stage found — the request may have already been resolved.",
