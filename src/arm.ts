@@ -163,7 +163,8 @@ export async function armRequest(
         "Accept-Language": "en-US",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      // asTarget() assignment listings regularly take several seconds.
+      signal: AbortSignal.timeout(30_000),
     });
   try {
     let auth = await token();
@@ -182,7 +183,8 @@ export async function armRequest(
 
 const PageSchema = z.object({
   value: z.array(z.unknown()).default([]),
-  nextLink: z.string().optional(),
+  // The approval-stages endpoint sends `"nextLink": null` on its last page.
+  nextLink: z.string().nullish(),
 });
 
 /**
@@ -193,7 +195,7 @@ const PageSchema = z.object({
  */
 export async function armList(pathOrUrl: string): Promise<unknown[]> {
   const items: unknown[] = [];
-  for (let next: string | undefined = pathOrUrl; next;) {
+  for (let next: string | null | undefined = pathOrUrl; next;) {
     const page = PageSchema.parse((await armRequest("GET", next)) ?? {});
     items.push(...page.value);
     next = page.nextLink;

@@ -76,24 +76,33 @@ function parseEach<T>(
 // role/scope) are always present on these endpoints, so they're required — no downstream
 // `?? ""` guards. Only genuinely-absent-sometimes fields are optional; the friendly role
 // name defaults in-schema. Illegal (empty) states are unrepresentable, not patched over.
+// ARM sends `null` (not absent) for unset fields, so optional strings accept both and
+// normalize to `undefined`.
+const optional = z
+  .string()
+  .nullish()
+  .transform((s) => s ?? undefined);
+
 const InstanceSchema = z.object({
   name: z.string(),
   properties: z.object({
     status: z.string(),
     roleDefinitionId: z.string(),
     scope: z.string(),
-    approvalId: z.string().optional(),
-    principalId: z.string().optional(),
-    memberType: z.string().optional(),
-    justification: z.string().optional(),
-    createdOn: z.string().optional(),
+    approvalId: optional,
+    principalId: optional,
+    memberType: optional,
+    justification: optional,
+    createdOn: optional,
     expandedProperties: z.object({
-      principal: z.object({
-        displayName: z.string().optional(),
-        email: z.string().optional(),
+      principal: z.object({ displayName: optional, email: optional }),
+      roleDefinition: z.object({
+        displayName: z
+          .string()
+          .nullish()
+          .transform((s) => s ?? "Role"),
       }),
-      roleDefinition: z.object({ displayName: z.string().default("Role") }),
-      scope: z.object({ displayName: z.string().optional() }),
+      scope: z.object({ displayName: optional }),
     }),
   }),
 });
