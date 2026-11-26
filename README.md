@@ -8,11 +8,11 @@ so there's no separate auth to set up.
 
 ## Commands
 
-| Command | Mode | What it does |
-| --- | --- | --- |
-| **Azure PIM Menu Bar** | menu bar | Passive badge with the count of requests awaiting you. Click to self-activate an eligible role or approve/deny a pending request in one click. Refreshes every 10 min. |
-| **Approve PIM Requests** | view | Full list of requests pending your approval, with Approve / Deny actions and the requester's justification. |
-| **Activate PIM Role** | view | Lists the roles you're eligible for and self-activates the one you pick. |
+| Command                  | Mode     | What it does                                                                                                                                                           |
+| ------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Azure PIM Menu Bar**   | menu bar | Passive badge with the count of requests awaiting you. Click to self-activate an eligible role or approve/deny a pending request in one click. Refreshes every 10 min. |
+| **Approve PIM Requests** | view     | Full list of requests pending your approval, with Approve / Deny actions and the requester's justification.                                                            |
+| **Activate PIM Role**    | view     | Lists the roles you're eligible for and self-activates the one you pick.                                                                                               |
 
 ## Requirements
 

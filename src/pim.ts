@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { Color, getPreferenceValues, Icon } from "@raycast/api";
 import type { Image } from "@raycast/api";
 import type { MutatePromise } from "@raycast/utils";
@@ -56,12 +56,15 @@ function roleKey(roleDefinitionId: string, scope: string): string {
 /** Parse list items one by one, so one malformed item can't hide the rest. */
 function parseEach<T>(
   schema: z.ZodType<T>,
-  items: unknown[],
+  items: Array<unknown>,
   what: string,
-): T[] {
+): Array<T> {
   return items.flatMap((item) => {
     const parsed = schema.safeParse(item);
-    if (parsed.success) return [parsed.data];
+    if (parsed.success) {
+      return [parsed.data];
+    }
+    // oxlint-disable-next-line no-console -- a dropped item must leave a trace in the logs
     console.warn(`Skipping malformed ${what}:`, z.prettifyError(parsed.error));
     return [];
   });
@@ -286,7 +289,9 @@ const DURATION = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/;
 /** Add an ISO 8601 duration made of days, hours, minutes and seconds. */
 function addDuration(start: Date, iso: string): Date | undefined {
   const match = DURATION.exec(iso);
-  if (!match) return undefined;
+  if (!match) {
+    return undefined;
+  }
   const [d = 0, h = 0, m = 0, s = 0] = match
     .slice(1)
     .map((part) => Number(part ?? 0));
@@ -299,9 +304,11 @@ export type ActivationOutcome =
   | { readonly kind: "pendingApproval" }
   | { readonly kind: "alreadyActive" };
 
-const ScheduleRequestResponseSchema = z.object({
-  properties: z.object({ status: z.string() }),
-});
+// The request is accepted once ARM answers 2xx, so an unreadable status must not fail it.
+const ScheduleRequestResponseSchema = z
+  .object({ properties: z.object({ status: z.string() }) })
+  .optional()
+  .catch(undefined);
 
 /**
  * Self-activate an eligible role for the given duration (PIM `SelfActivate` request).
@@ -314,29 +321,33 @@ async function activateRole(
 ): Promise<ActivationOutcome> {
   const principalId = await signedInPrincipalId();
   const path = `${role.scope}${AUTHZ}/roleAssignmentScheduleRequests/${randomUUID()}?api-version=2020-10-01`;
-  let response: unknown;
+  let status: string | undefined;
   try {
-    response = await armRequest("PUT", path, {
-      properties: {
-        principalId,
-        roleDefinitionId: role.roleDefinitionId,
-        requestType: "SelfActivate",
-        justification,
-        scheduleInfo: {
-          startDateTime: null,
-          expiration: { type: "AfterDuration", duration },
+    const response = await armRequest(
+      ScheduleRequestResponseSchema,
+      "PUT",
+      path,
+      {
+        properties: {
+          principalId,
+          roleDefinitionId: role.roleDefinitionId,
+          requestType: "SelfActivate",
+          justification,
+          scheduleInfo: {
+            startDateTime: null,
+            expiration: { type: "AfterDuration", duration },
+          },
         },
       },
-    });
-  } catch (e) {
-    if (toPimError(e).kind === "AlreadyActive")
+    );
+    status = response?.properties.status;
+  } catch (error) {
+    if (toPimError(error).kind === "AlreadyActive") {
       return { kind: "alreadyActive" };
-    throw e;
+    }
+    throw error;
   }
-  // The request is accepted at this point, so an unreadable status must not fail it.
-  const parsed = ScheduleRequestResponseSchema.safeParse(response);
-  const status = parsed.success ? parsed.data.properties.status : "";
-  return /^Pending(Approval|AdminDecision)/.test(status)
+  return /^Pending(Approval|AdminDecision)/.test(status ?? "")
     ? { kind: "pendingApproval" }
     : { kind: "activated", until: addDuration(new Date(), duration) };
 }
@@ -368,7 +379,7 @@ function withActivation(
   activations: Activations | undefined,
   key: string,
   activation: Activation,
-): Activations {
+) {
   return { ...activations, [key]: activation };
 }
 
@@ -441,7 +452,9 @@ export type PendingRequest = {
 const PendingRequestSchema = InstanceSchema.transform(
   (i): PendingRequest | null => {
     const { properties: p } = i;
-    if (!p.status.startsWith("PendingApproval")) return null;
+    if (!p.status.startsWith("PendingApproval")) {
+      return null;
+    }
     const ep = p.expandedProperties;
     return {
       // ARM returns approvalId as a full resource path; we want the bare id for URL building.
@@ -487,18 +500,23 @@ async function decideApproval(
   justification: string,
 ): Promise<DecisionOutcome> {
   const approval = `${AUTHZ}/roleAssignmentApprovals/${approvalId}`;
-  let stages: unknown[];
+  let stages: Array<unknown>;
   try {
     stages = await armList(`${approval}/stages?api-version=2021-01-01-preview`);
-  } catch (e) {
-    if (toPimError(e).status === 404) return "alreadyResolved";
-    throw e;
+  } catch (error) {
+    if (toPimError(error).status === 404) {
+      return "alreadyResolved";
+    }
+    throw error;
   }
   const open = parseEach(StageSchema, stages, "approval stage").find(
     (s) => s.properties.status !== "Completed",
   );
-  if (!open) return "alreadyResolved";
+  if (!open) {
+    return "alreadyResolved";
+  }
   await armRequest(
+    z.unknown(),
     "PATCH",
     `${approval}/stages/${open.name}?api-version=2021-01-01-preview`,
     { properties: { reviewResult: result, justification } },

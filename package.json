@@ -8,6 +8,7 @@
   "icon": "icon.png",
   "author": "joehoel",
   "license": "MIT",
+  "type": "module",
   "commands": [
     {
       "name": "menubar",
@@ -72,11 +73,14 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@raycast/eslint-config": "^1.0.11",
+    "@interfere/landmines": "^0.3.2",
+    "@nkzw/oxlint-config": "^4.1.0",
+    "@raycast/eslint-plugin": "^2.2.0",
     "@types/node": "20.8.10",
     "@types/react": "19.0.10",
-    "eslint": "^8.57.0",
+    "oxlint": "^1.95.0",
     "prettier": "^3.3.3",
+    "tsrs": "^7.1.0-beta.tsrs5",
     "typescript": "^5.4.5"
   },
   "overrides": {
@@ -85,8 +89,8 @@
   "scripts": {
     "build": "ray build -e dist",
     "dev": "ray dev",
-    "lint": "ray lint",
-    "fix-lint": "ray lint --fix",
+    "lint": "oxlint && prettier --check .",
+    "fix-lint": "oxlint --fix && prettier --write .",
     "publish": "npx @raycast/api@latest publish"
   }
 }

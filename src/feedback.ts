@@ -20,7 +20,7 @@ export const PIM_PORTAL_URL =
 export type RecoveryStep = {
   readonly title: string;
   readonly icon: Icon;
-  readonly run: () => unknown;
+  readonly run: () => void;
 };
 
 async function copyCommand(command: string) {
@@ -37,8 +37,8 @@ async function copyCommand(command: string) {
  */
 export function recoverySteps(
   recovery: Recovery,
-  retry: () => unknown,
-): RecoveryStep[] {
+  retry: () => void,
+): Array<RecoveryStep> {
   const retryStep = { title: "Retry", icon: Icon.ArrowClockwise, run: retry };
   switch (recovery.action) {
     case "retry":
@@ -88,7 +88,7 @@ function toastAction(step: RecoveryStep | undefined) {
 function failureToast(
   e: unknown,
   fallbackTitle: string,
-  retry: () => unknown,
+  retry: () => void,
 ): Toast.Options {
   const { title, message, recovery } = describeError(e, fallbackTitle);
   const [primary, secondary] = recoverySteps(recovery, retry);
@@ -111,7 +111,7 @@ function failureToast(
 export async function showErrorToast(
   e: unknown,
   fallbackTitle: string,
-  retry: () => unknown,
+  retry: () => void,
 ): Promise<void> {
   await showToast(failureToast(e, fallbackTitle, retry));
 }
@@ -135,7 +135,7 @@ export async function runWithToast(
   labels: {
     readonly pending: string;
     readonly failure: string;
-    readonly retry: () => unknown;
+    readonly retry: () => void;
   },
   fn: () => Promise<string>,
 ): Promise<void> {
@@ -146,8 +146,8 @@ export async function runWithToast(
   try {
     toast.title = await fn();
     toast.style = Toast.Style.Success;
-  } catch (e) {
-    Object.assign(toast, failureToast(e, labels.failure, labels.retry));
+  } catch (error) {
+    Object.assign(toast, failureToast(error, labels.failure, labels.retry));
     return;
   }
   await refreshMenuBar();
@@ -169,8 +169,8 @@ export async function runWithHud(
   let text: string;
   try {
     text = `✅ ${await fn()}`;
-  } catch (e) {
-    const { title, message } = describeError(e, failure);
+  } catch (error) {
+    const { title, message } = describeError(error, failure);
     text = `⚠️ ${title}: ${message}`;
   }
   await showHUD(text);

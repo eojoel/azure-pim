@@ -181,44 +181,49 @@ const ErrorBody = z.union([
     .transform((b) => ({ code: b.ErrorCode, detail: b.Message })),
 ]);
 
-function stringField(e: object, key: string): string | undefined {
-  const value: unknown = Reflect.get(e, key);
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
+// A trimmed, non-empty string, or `undefined` for anything else.
+const text = z.string().trim().min(1).optional().catch(undefined);
 
-function parseBody(body: string): { code?: string; detail?: string } {
+/** The fields of a thrown value we classify on. Unknown and malformed fields drop out. */
+const ThrownSchema = z.object({
+  status: z.number().optional().catch(undefined),
+  body: text,
+  code: text,
+  stderr: text,
+  message: text,
+  name: text,
+  killed: z.boolean().optional().catch(undefined),
+  cause: z.object({ code: text }).optional().catch(undefined),
+});
+
+type BodyFacts = { readonly code?: string; readonly detail?: string };
+
+function parseBody(body: string): BodyFacts {
   try {
     const parsed = ErrorBody.safeParse(JSON.parse(body));
-    if (parsed.success) return parsed.data;
+    if (parsed.success) {
+      return parsed.data;
+    }
   } catch {
     // Not JSON: fall through to the raw text.
   }
-  return { detail: body.trim() || undefined };
+  return { detail: body };
 }
 
 function gather(e: unknown): Evidence {
-  if (!e || typeof e !== "object") return { text: String(e), killed: false };
-  const status = Reflect.get(e, "status");
-  const body = stringField(e, "body");
-  const fromBody = body ? parseBody(body) : {};
-  const cause: unknown = Reflect.get(e, "cause");
-  const errno =
-    stringField(e, "code") ??
-    (cause && typeof cause === "object"
-      ? stringField(cause, "code")
-      : undefined);
-  const parts = [
-    stringField(e, "stderr"),
-    stringField(e, "message"),
-    fromBody.code,
-    fromBody.detail,
-  ];
+  const parsed = ThrownSchema.safeParse(e);
+  if (!parsed.success) {
+    return { text: String(e), killed: false };
+  }
+  const t = parsed.data;
+  const fromBody = t.body ? parseBody(t.body) : {};
+  const parts = [t.stderr, t.message, fromBody.code, fromBody.detail];
   return {
     text: parts.filter(Boolean).join("\n") || String(e),
-    errno,
-    name: stringField(e, "name"),
-    killed: Reflect.get(e, "killed") === true,
-    status: typeof status === "number" ? status : undefined,
+    errno: t.code ?? t.cause?.code,
+    name: t.name,
+    killed: t.killed === true,
+    status: t.status,
     ...fromBody,
   };
 }
@@ -234,7 +239,9 @@ const firstLines = (text: string) => text.split("\n").slice(0, 3).join("\n");
  * @returns The same value if it already is a {@link PimError}, otherwise a classified one.
  */
 export function toPimError(e: unknown): PimError {
-  if (e instanceof PimError) return e;
+  if (e instanceof PimError) {
+    return e;
+  }
   const evidence = gather(e);
   const kind = RULES.find(([, matches]) => matches(evidence))?.[0] ?? "Unknown";
   return new PimError(kind, firstLines(evidence.text), {

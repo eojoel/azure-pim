@@ -1,7 +1,7 @@
-import { execFile } from "child_process";
-import { promisify } from "util";
-import { existsSync } from "fs";
-import { homedir } from "os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { getPreferenceValues, LocalStorage } from "@raycast/api";
 import { z } from "zod";
 import { toPimError } from "./errors";
@@ -65,9 +65,10 @@ const usable = (t: Token | undefined, rejected?: string): t is Token =>
   t.accessToken !== rejected &&
   t.expiresOn - EXPIRY_MARGIN_MS > Date.now();
 
-function parseJson(text: string | undefined): unknown {
+function storedToken(text: string | undefined): Token | undefined {
   try {
-    return text ? JSON.parse(text) : undefined;
+    const parsed = TokenSchema.safeParse(text ? JSON.parse(text) : undefined);
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }
@@ -89,8 +90,8 @@ async function tokenFromAz(): Promise<Token> {
       ],
       { timeout: 20_000 },
     ));
-  } catch (e) {
-    throw toPimError(e);
+  } catch (error) {
+    throw toPimError(error);
   }
   const out = AzTokenOutput.parse(JSON.parse(stdout));
   const payload = out.accessToken.split(".")[1] ?? "";
@@ -104,10 +105,10 @@ async function tokenFromAz(): Promise<Token> {
 }
 
 async function loadToken(rejected?: string): Promise<Token> {
-  const stored = TokenSchema.safeParse(
-    parseJson(await LocalStorage.getItem<string>(TOKEN_KEY)),
-  );
-  if (stored.success && usable(stored.data, rejected)) return stored.data;
+  const stored = storedToken(await LocalStorage.getItem<string>(TOKEN_KEY));
+  if (usable(stored, rejected)) {
+    return stored;
+  }
   const fresh = await tokenFromAz();
   await LocalStorage.setItem(TOKEN_KEY, JSON.stringify(fresh));
   return fresh;
@@ -118,7 +119,9 @@ async function loadToken(rejected?: string): Promise<Token> {
  * fetch. Pass the token the server just rejected to skip it.
  */
 async function token(rejected?: string): Promise<Token> {
-  if (usable(memo, rejected)) return memo;
+  if (usable(memo, rejected)) {
+    return memo;
+  }
   inflight ??= loadToken(rejected).finally(() => {
     inflight = undefined;
   });
@@ -138,17 +141,19 @@ export async function signedInPrincipalId(): Promise<string> {
 /**
  * Call ARM with the user's `az` identity. A 401 refreshes the token and retries once.
  *
+ * @param schema - Parses the response body (`null` when the body is empty).
  * @param method - HTTP method.
  * @param pathOrUrl - An absolute URL (e.g. a `nextLink`) or a path appended to {@link ARM}.
  * @param body - JSON request body, if any.
- * @returns The parsed JSON response, or `null` for an empty body.
+ * @returns The response, parsed by `schema`.
  * @throws {PimError} Classified failure for transport errors and non-2xx responses.
  */
-export async function armRequest(
+export async function armRequest<T>(
+  schema: z.ZodType<T>,
   method: "GET" | "PUT" | "PATCH",
   pathOrUrl: string,
   body?: unknown,
-): Promise<unknown> {
+): Promise<T> {
   const url = pathOrUrl.startsWith("https://")
     ? pathOrUrl
     : `${ARM}${pathOrUrl}`;
@@ -174,10 +179,12 @@ export async function armRequest(
       res = await send(auth);
     }
     const text = await res.text();
-    if (!res.ok) throw toPimError({ status: res.status, body: text });
-    return text ? JSON.parse(text) : null;
-  } catch (e) {
-    throw toPimError(e);
+    if (!res.ok) {
+      throw toPimError({ status: res.status, body: text });
+    }
+    return schema.parse(text ? JSON.parse(text) : null);
+  } catch (error) {
+    throw toPimError(error);
   }
 }
 
@@ -193,12 +200,16 @@ const PageSchema = z.object({
  * @param pathOrUrl - The collection URL or path.
  * @returns Every raw item across all pages, unparsed.
  */
-export async function armList(pathOrUrl: string): Promise<unknown[]> {
-  const items: unknown[] = [];
+export async function armList(pathOrUrl: string): Promise<Array<unknown>> {
+  const items: Array<unknown> = [];
   for (let next: string | null | undefined = pathOrUrl; next;) {
-    const page = PageSchema.parse((await armRequest("GET", next)) ?? {});
-    items.push(...page.value);
-    next = page.nextLink;
+    const page: z.infer<typeof PageSchema> | null = await armRequest(
+      PageSchema.nullable(),
+      "GET",
+      next,
+    );
+    items.push(...(page?.value ?? []));
+    next = page?.nextLink;
   }
   return items;
 }

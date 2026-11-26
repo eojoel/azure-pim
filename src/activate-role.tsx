@@ -36,7 +36,9 @@ export default function Command() {
   }
 
   async function activate(role: EligibleRole) {
-    if (inFlight.current.has(role.key)) return;
+    if (inFlight.current.has(role.key)) {
+      return;
+    }
     inFlight.current.add(role.key);
     try {
       await runWithToast(

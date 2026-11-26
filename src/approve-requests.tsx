@@ -34,7 +34,9 @@ export default function Command() {
         icon: Icon.XMarkCircle,
         primaryAction: { title: "Deny", style: Alert.ActionStyle.Destructive },
       });
-      if (!confirmed) return;
+      if (!confirmed) {
+        return;
+      }
     }
     await runWithToast(
       {
