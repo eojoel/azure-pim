@@ -1,6 +1,12 @@
-import landmines from "@interfere/landmines/configs/recommended.json" with { type: "json" };
+import { createRequire } from "node:module";
 import nkzw from "@nkzw/oxlint-config";
-import { defineConfig } from "oxlint";
+import { defineConfig, type OxlintConfig } from "oxlint";
+
+// landmines ships its presets as JSON only, and a JSON import would type every rule
+// level as `string`.
+const landmines: OxlintConfig = createRequire(import.meta.url)(
+  "@interfere/landmines/configs/recommended.json",
+);
 
 export default defineConfig({
   extends: [nkzw, landmines],
