@@ -6,9 +6,10 @@ import { z } from "zod";
 import { armList, armRequest, signedInPrincipalId } from "./arm";
 import { toPimError } from "./errors";
 
-// The generated `Preferences` type lies: an empty optional textfield is `undefined` at
-// runtime even though the type says `string`. Parse it into a guaranteed shape — trimmed,
-// with defaults for the two settings that must have a value — so callers never guard.
+// Not typed via the generated `Preferences`, which lies (an empty optional textfield is
+// `undefined` at runtime, not a `string`) and only exists after `ray build`. Parse it into
+// a guaranteed shape — trimmed, with defaults for the two settings that must have a
+// value — so callers never guard.
 const emptyOr = (fallback: string) =>
   z
     .string()
@@ -28,7 +29,7 @@ const PreferencesSchema = z.object({
  * @returns The preference values with defaults applied.
  */
 export function prefs(): z.infer<typeof PreferencesSchema> {
-  return PreferencesSchema.parse(getPreferenceValues<Preferences>());
+  return PreferencesSchema.parse(getPreferenceValues());
 }
 
 const AUTHZ = "/providers/Microsoft.Authorization";

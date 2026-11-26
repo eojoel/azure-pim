@@ -78,8 +78,9 @@
     "@raycast/eslint-plugin": "^2.2.0",
     "@types/node": "20.8.10",
     "@types/react": "19.0.10",
+    "lefthook": "^2.2.3",
+    "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
-    "prettier": "^3.3.3",
     "tsrs": "^7.1.0-beta.tsrs5",
     "typescript": "^5.4.5"
   },
@@ -89,8 +90,11 @@
   "scripts": {
     "build": "ray build -e dist",
     "dev": "ray dev",
-    "lint": "oxlint && prettier --check .",
-    "fix-lint": "oxlint --fix && prettier --write .",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
     "publish": "npx @raycast/api@latest publish"
   }
 }

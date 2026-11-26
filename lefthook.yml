@@ -1,0 +1,10 @@
+# Checks only, nothing is auto-fixed: run `npm run lint:fix` / `npm run format` yourself.
+pre-commit:
+  parallel: true
+  jobs:
+    - name: typecheck
+      run: npm run typecheck
+    - name: lint
+      run: npm run lint
+    - name: format
+      run: npm run format:check
