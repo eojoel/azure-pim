@@ -492,7 +492,8 @@ async function decideApproval(
   await armRequest(
     "PATCH",
     `${approval}/stages/${open.name}?api-version=2021-01-01-preview`,
-    { properties: { reviewResult: result, justification } },
+    // Approval decisions take the step properties directly, without an ARM envelope.
+    { reviewResult: result, justification },
   );
   return "decided";
 }

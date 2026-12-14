@@ -182,7 +182,7 @@ export async function armRequest(
 
 const PageSchema = z.object({
   value: z.array(z.unknown()).default([]),
-  nextLink: z.string().optional(),
+  nextLink: z.string().nullish(),
 });
 
 /**
@@ -196,7 +196,7 @@ export async function armList(pathOrUrl: string): Promise<unknown[]> {
   for (let next: string | undefined = pathOrUrl; next;) {
     const page = PageSchema.parse((await armRequest("GET", next)) ?? {});
     items.push(...page.value);
-    next = page.nextLink;
+    next = page.nextLink ?? undefined;
   }
   return items;
 }
